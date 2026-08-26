@@ -1,38 +1,54 @@
 import unittest
-from unittest.mock import patch
-from rate_limiter import RateLimiter
 
-class RateLimiterTests(unittest.TestCase):
-    @patch("rate_limiter.time.time", return_value=100.0)
-    def test_allows_requests_under_limit(self, mock_time):
-        limiter = RateLimiter(max_requests=2, window_seconds=10)
+from rate_limiter import SlidingWindowRateLimiter
 
-        self.assertTrue(limiter.allow_request("user-1"))
-        self.assertTrue(limiter.allow_request("user-1"))
 
-    @patch("rate_limiter.time.time", return_value=100.0)
-    def test_blocks_requests_over_limit(self, mock_time):
-        limiter = RateLimiter(max_requests=2, window_seconds=10)
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 0
 
-        limiter.allow_request("user-1")
-        limiter.allow_request("user-1")
+    def __call__(self) -> int:
+        return self.now
 
-        self.assertFalse(limiter.allow_request("user-1"))
+    def advance(self, milliseconds: int) -> None:
+        self.now += milliseconds * 1_000_000
 
-    @patch("rate_limiter.time.time", return_value=100.0)
-    def test_tracks_users_separately(self, mock_time):
-        limiter = RateLimiter(max_requests=1, window_seconds=10)
 
-        self.assertTrue(limiter.allow_request("user-1"))
-        self.assertFalse(limiter.allow_request("user-1"))
-        self.assertTrue(limiter.allow_request("user-2"))
+class SlidingWindowRateLimiterTests(unittest.TestCase):
+    def test_allows_requests_under_limit(self):
+        limiter = SlidingWindowRateLimiter(3, 1)
+        self.assertEqual(
+            [limiter.check("alice").allowed for _ in range(3)],
+            [True, True, True],
+        )
 
-    @patch("rate_limiter.time.time", side_effect=[100.0, 111.0])
-    def test_allows_requests_after_window_expires(self, mock_time):
-        limiter = RateLimiter(max_requests=1, window_seconds=10)
+    def test_rejects_requests_over_limit(self):
+        limiter = SlidingWindowRateLimiter(2, 1)
+        limiter.check("alice")
+        limiter.check("alice")
+        result = limiter.check("alice")
+        self.assertFalse(result.allowed)
+        self.assertEqual(result.remaining, 0)
 
-        self.assertTrue(limiter.allow_request("user-1"))
-        self.assertTrue(limiter.allow_request("user-1"))
+    def test_limits_users_independently(self):
+        limiter = SlidingWindowRateLimiter(1, 1)
+        self.assertTrue(limiter.check("alice").allowed)
+        self.assertFalse(limiter.check("alice").allowed)
+        self.assertTrue(limiter.check("bob").allowed)
+
+    def test_expired_requests_leave_window(self):
+        clock = FakeClock()
+        limiter = SlidingWindowRateLimiter(1, 1, clock_ns=clock)
+        self.assertTrue(limiter.check("alice").allowed)
+        clock.advance(1_000)
+        self.assertTrue(limiter.check("alice").allowed)
+
+    def test_rejects_invalid_request_limits(self):
+        for max_requests in (0, -1):
+            with self.subTest(max_requests=max_requests):
+                with self.assertRaises(ValueError):
+                    SlidingWindowRateLimiter(max_requests, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
